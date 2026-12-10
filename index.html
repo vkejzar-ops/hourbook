@@ -1035,7 +1035,7 @@ const DEFAULTS = {
 };
 
 /* ============ storage ============ */
-const BUILD="v1.39";
+const BUILD="v1.40";
 const KEY="hourbook.v1";
 let mem=null, memOnly=false;
 function load(){
@@ -4082,9 +4082,12 @@ function renderHistory(){
       const word = back ? "still " : "slip ";
       const LN={basic:"basic",hol:"holiday",ot:"overtime",sat:"Saturday",sun:"Sunday",bhw:"bank holiday",nights:"nights",att:"attendance",ssp:"sick pay",exp:"expenses"};
       const which = back && g.lines.length ? " "+g.lines.map(x=>LN[x.key]||x.key).join(" + ") : "";
+      /* v1.39: only what is still missing is red — the paid-back part is green */
+      const ntH = notes.length ? `<span class="ok">${notes.join(" · ")}</span> · ` : "";
       if(Math.abs(gh)<0.005 && Math.abs(gp)<0.01){ tail=notes.length?notes.join(" · ")+" · evens out":"slip matched"; cls="ok"; }
       else if(Math.abs(gh)<0.005){ tail=nt+word+(gp<0?"short ":"over ")+money(Math.abs(gp))+which; cls="bad"; }
       else { tail=nt+word+(gh<0?"short ":"over ")+n2(Math.abs(gh))+"h"+which+", "+money(Math.abs(gp))+((gh<0)!==(gp<0)&&Math.abs(gp)>=0.01?(gp<0?" down":" up"):""); cls="bad"; }
+      if(cls==="bad" && ntH) tail=ntH+`<span class="bad">${tail.slice(nt.length)}</span>`, cls="";
     } else {
       tail = paid<=iso(new Date()) ? "no slip checked" : "not paid yet";
     }
