@@ -28,7 +28,7 @@ This file exists so a future conversation can pick the project up cold.
 **must be bumped together on every change.** The build number is shown in
 Settings → About.
 
-Current version: **v1.37**. The internal counter reached v38.1 and was then
+Current version: **v1.38**. The internal counter reached v38.1 and was then
 renumbered to **v1.0** for the public release — "38 is crazy". Going backwards
 is safe: phones compare the cache *name*, not the number, so `hourbook-v1.0`
 is simply a different cache from `hourbook-v38`. **From v1.0 on, bump by 0.1
@@ -860,6 +860,21 @@ Tax, NI, pension and student loan are deliberately *not* era-aware. They are
 statutory, they already move with the tax year, and the real figures come off
 the slip. Changing jobs mid-year is a P45 matter and the app does not try to
 model it.
+
+## v1.38
+
+**History nets back pay to the week it was owed.** The carry-over ledger still
+drives each slip's own check, but the History list no longer shows a debt on
+every week it rides through. `plNetLedger()` walks every slip in order, per
+line: a slip that pays more than its own week clears the oldest shortfall
+first (FIFO) and the amount is booked back to that week; a slip short right
+after an overpayment is them taking it back, booked to the over week. Same
+grace, one-week credit and write-off rules as `plStep`. `plNetGap()` gives a
+period's own gap after that. Each row says "short paid back <payday>",
+"includes back pay for <payday>", "overpayment taken back", "written off".
+The History hero's third figure (was a mislabelled "days off" count) is now
+the overall net gap in hours, and the note gives the overall total in hours
+and pounds before tax.
 
 ## v1.37
 

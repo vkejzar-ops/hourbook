@@ -1035,7 +1035,7 @@ const DEFAULTS = {
 };
 
 /* ============ storage ============ */
-const BUILD="v1.37";
+const BUILD="v1.38";
 const KEY="hourbook.v1";
 let mem=null, memOnly=false;
 function load(){
@@ -2240,6 +2240,88 @@ function plStep(w,inSt,noWo){
   return out;
 }
 
+/* ============ v1.38: netting the history back to the week it belongs to ============
+   the ledger above carries a shortfall FORWARD, so the next slip's "expected"
+   includes it. that is right for checking one slip, but the history list then
+   shows the same missing hours on every week they ride through, and a week
+   that was short and later paid back still says short forever.
+   this walks every slip in order and books each payment back to the week it
+   was owed in: a later slip that pays extra clears the oldest shortfall on that
+   line first; a slip that comes up short right after an overpayment is them
+   taking it back. each week then shows only its OWN gap, after whatever later
+   slips put right. same rules as plStep — rounding grace, one-week credit,
+   write-offs drop what is still owed going out of that week. */
+function plNetLedger(){
+  const last=lastPaidPer(); if(!last) return {};
+  const mo=isMonthlyKey(last);
+  let first=null;
+  pstoreKeys(last).forEach(w=>{
+    if(isMonthlyKey(w)!==mo || w>last) return;
+    const s=pslot(w);
+    if(s.payslip||s.wo||s.chk){ if(!first||w<first) first=w; }
+  });
+  if(!first) return {};
+  const res={}, q={}, cr={};
+  const R=w=>res[w]=res[w]||{adj:{}, own:{}, paidBy:[], pays:[], tookBack:[], takenBy:[], wo:{}};
+  const add=(w,key,u)=>{ const a=R(w).adj; a[key]=(a[key]||0)+u; };
+  for(let w=first, n=0; w<=last && n<200; w=pnext(w), n++){
+    R(w);
+    if(plLocked(w)) continue;
+    const wk=pslot(w), p=wk.payslip||{}, wo=wk.wo||{}, chk=wk.chk||{};
+    let cw;
+    if(mo){ const was=ytdBusy; ytdBusy=true; try{ cw=pcalc(w); } finally{ ytdBusy=was; } } else cw=calc(w);
+    const e=plExpected(w,cw);
+    plLines(w).forEach(([key,,unit])=>{
+      if(PL_CARRY.indexOf(key)<0 || unit==="yn") return;
+      const Q=q[key]=q[key]||[], c=cr[key]; cr[key]=null;   /* a credit lives one slip */
+      const owedSum=Q.reduce((a,x)=>a+x.amt,0);
+      let raw=num(p[key]);
+      if(unit==="n" && raw===null && chk.nights) raw=e[key].units+owedSum;
+      if(raw!==null){
+        const grace=plGrace(key, cw?cw.daysWorked:0, cw?cw.roundStep:undefined, cw?cw.roundDir:undefined);
+        const diff=raw-e[key].units;
+        R(w).own[key]=diff;
+        if(diff<0){
+          let short=-diff;
+          if(c){ const t=Math.min(c.amt,short);
+            if(t>0){ add(w,key,t); add(c.wk,key,-t); R(c.wk).takenBy.push(w); R(w).tookBack.push(c.wk); short-=t; } }
+          if(short>grace) Q.push({wk:w, amt:short});
+        }else if(diff>0){
+          let extra=diff;
+          while(extra>1e-9 && Q.length){
+            const x=Q[0], t=Math.min(x.amt,extra);
+            x.amt-=t; extra-=t;
+            add(w,key,-t); add(x.wk,key,t);
+            if(R(x.wk).paidBy.indexOf(w)<0) R(x.wk).paidBy.push(w);
+            if(R(w).pays.indexOf(x.wk)<0) R(w).pays.push(x.wk);
+            if(x.amt<=1e-9) Q.shift();
+          }
+          if(extra>grace) cr[key]={wk:w, amt:extra};
+        }
+      }
+      if(wo[key]){ Q.forEach(x=>{ R(x.wk).wo[key]=true; }); Q.length=0; }
+    });
+  }
+  return res;
+}
+/* one period's own gap once later slips are booked back to it. hours and
+   pounds, priced at that period's own rates, same as plTotals. */
+function plNetGap(k,c,net){
+  const p=plSaved(k), e=plExpected(k,c), r=(net||{})[k]||{adj:{}}, AT=pAt(k);
+  let h=0, m=0;
+  plLines(k).forEach(([key,,unit,rateKey])=>{
+    const raw=num(p[key]);
+    let u = raw===null ? 0 : (unit==="yn" ? null : raw-e[key].units);
+    if(u!==null && r.own && r.own[key]!==undefined) u=r.own[key];   /* a ticked nights line counts as paying what was owed */
+    if(u===null){ if(raw!==null) m+=plActualCash(key,raw,k)-e[key].cash; return; }   /* attendance */
+    u+=(r.adj[key]||0);
+    if(unit==="h"){ h+=u; m+=u*S(rateKey,AT); }
+    else if(unit==="n") m+=u*nightRate(AT);
+    else m+=u;
+  });
+  return {h, p:m, r};
+}
+
 /* ============ state ============ */
 let curDay = iso(new Date());
 const cur = () => mondayOf(curDay);
@@ -2849,7 +2931,7 @@ function render(){
     strip.innerHTML=
       "<span class=\"s\"><span class=\"v\">"+n2(hs.hours)+"h"+"</span><span class=\"k\">hours</span></span>"+
       "<span class=\"s\"><span class=\"v\">"+hs.checked+"</span><span class=\"k\">checked</span></span>"+
-      "<span class=\"s\"><span class=\"v\">"+hs.off+"</span><span class=\"k\">days off</span></span>";
+      "<span class=\"s\"><span class=\"v\">"+(Math.abs(hs.netH)<0.005?"none":(hs.netH>0?"+":"\u2212")+n2(Math.abs(hs.netH))+"h")+"</span><span class=\"k\">"+(hs.netP<-0.005?"short overall":hs.netP>0.005?"over overall":"gap overall")+"</span></span>";
   }else{
     heroNet(fig,sub,c);
     strip.innerHTML=
@@ -3944,16 +4026,26 @@ function renderHistory(){
     return;
   }
   box.innerHTML="";
+  /* v1.38: each week shows its own gap, with anything a later slip paid
+     back (or took back) booked to the week it belonged to */
+  const net=plNetLedger();
+  const pd=x=>DAYSHORT[dowIndex(payOf(x))]+" "+shortDate(payOf(x));
   keys.forEach(k=>{
     const c=pcalc(k);
     const paid=payOf(k);
     let tail, cls="";
     if(plHasAny(k)){
-      const t=plTotals(k,c), bk=plBack(k,c), gh=t.slipH-t.expH+bk.h, gp=t.slipPay-t.expPay+bk.p;
-      const bt = bk.p>0 ? "took back last overpayment · " : "";
-      if(Math.abs(gh)<0.005 && Math.abs(gp)<0.01){ tail=bk.p>0?"took back last overpayment · evens out":"slip matched"; cls="ok"; }
-      else if(Math.abs(gh)<0.005){ tail=bt+"slip "+(gp<0?"short ":"over ")+money(Math.abs(gp)); cls="bad"; }
-      else { tail=bt+"slip "+(gh<0?"short ":"over ")+n2(Math.abs(gh))+"h, "+money(Math.abs(gp))+((gh<0)!==(gp<0)&&Math.abs(gp)>=0.01?(gp<0?" down":" up"):""); cls="bad"; }
+      const g=plNetGap(k,c,net), gh=g.h, gp=g.p, r=g.r;
+      const notes=[];
+      if(r.paidBy&&r.paidBy.length) notes.push("short paid back "+pd(r.paidBy[r.paidBy.length-1]));
+      if(r.takenBy&&r.takenBy.length) notes.push("overpayment taken back "+pd(r.takenBy[0]));
+      if(r.pays&&r.pays.length) notes.push("includes back pay for "+r.pays.map(pd).join(", "));
+      if(r.tookBack&&r.tookBack.length) notes.push("took back last overpayment");
+      if(r.wo&&Object.keys(r.wo).length) notes.push("written off");
+      const nt = notes.length ? notes.join(" · ")+" · " : "";
+      if(Math.abs(gh)<0.005 && Math.abs(gp)<0.01){ tail=notes.length?notes.join(" · ")+" · evens out":"slip matched"; cls="ok"; }
+      else if(Math.abs(gh)<0.005){ tail=nt+"slip "+(gp<0?"short ":"over ")+money(Math.abs(gp)); cls="bad"; }
+      else { tail=nt+"slip "+(gh<0?"short ":"over ")+n2(Math.abs(gh))+"h, "+money(Math.abs(gp))+((gh<0)!==(gp<0)&&Math.abs(gp)>=0.01?(gp<0?" down":" up"):""); cls="bad"; }
     } else {
       tail = paid<=iso(new Date()) ? "no slip checked" : "not paid yet";
     }
@@ -3969,7 +4061,7 @@ function renderHistory(){
   if(note){
     const hs=histSummary();
     note.textContent = hs.off
-      ? "Tap a payday to check it against the slip. "+hs.off+" of the "+hs.checked+" you have checked did not match. Amounts are take-home estimates."
+      ? "Tap a payday to check it against the slip. "+hs.off+" of the "+hs.checked+" you have checked did not match. Altogether, after anything paid back later, the slips are "+(hs.netP<0?"short ":"over ")+n2(Math.abs(hs.netH))+"h, "+money(Math.abs(hs.netP))+" before tax. Amounts are take-home estimates."
       : hs.checked
         ? "Tap a payday to check it against the slip. Everything you have checked so far matched. Amounts are take-home estimates."
         : "Tap a payday to check it against the slip. Amounts are take-home estimates.";
@@ -3979,17 +4071,19 @@ function renderHistory(){
 /* totals across every logged week, for the history hero */
 function histSummary(){
   const keys=weeksWithData().filter(k=>calc(k).hasData||plHasAny(k));
-  let hours=0, checked=0, off=0;
-  keys.forEach(k=>{
-    const c=calc(k);
-    hours+=dec(c.paidMins);
-    if(plHasAny(k)){
-      checked++;
-      const t=plTotals(k,c);
-      if(Math.abs(t.slipH-t.expH)>=0.005||Math.abs(t.slipPay-t.expPay)>=0.01) off++;
-    }
+  let hours=0;
+  keys.forEach(k=>{ hours+=dec(calc(k).paidMins); });
+  /* v1.38: counted per pay period, after later slips are booked back */
+  const net=plNetLedger();
+  let checked=0, off=0, shortH=0, shortP=0;
+  [...new Set(keys.map(perOf))].forEach(k=>{
+    if(!plHasAny(k) || plLocked(k)) return;
+    checked++;
+    const g=plNetGap(k,pcalc(k),net);
+    if(Math.abs(g.h)>=0.005||Math.abs(g.p)>=0.01) off++;
+    shortH+=g.h; shortP+=g.p;
   });
-  return {weeks:keys.length, hours, checked, off};
+  return {weeks:keys.length, hours, checked, off, netH:shortH, netP:shortP};
 }
 
 /* ============ export ============ */
