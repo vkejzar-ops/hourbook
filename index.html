@@ -1105,6 +1105,12 @@ const RATE_KEYS=["basicRate","basicCap","otRate","satRate","satMin","sunRate","s
    sits behind them. an empty history means nothing has ever changed, which is
    every install until somebody says otherwise. */
 function rateHist(){ const h=load().settings.rateHist; return Array.isArray(h)?h:[]; }
+/* v1.38: a rate change can be a new job or just new pay at the same one.
+   only a new job (job:1 on the era) splits the payslip ledger and the
+   History totals — nothing owed by the old employer is ever expected on
+   the new one's slips. */
+function jobStarts(){ return rateHist().filter(e=>e&&e.job&&e.to).map(e=>addDays(e.to,1)).sort(); }
+function jobOf(k){ const d=isMonthlyKey(k)?perFirst(k):k; return jobStarts().filter(s=>s<=d).length; }
 function rateSetFor(ds){
   const h=rateHist();
   for(let i=0;i<h.length;i++) if(h[i] && h[i].to && ds<=h[i].to) return h[i].rates||{};
@@ -2116,8 +2122,10 @@ function plBlank(){ return {owed:0, from:null, credit:0, ref:null}; }
 function plCarryStart(k){
   const lim = isMonthlyKey(k) ? "m"+addDays(k.slice(1),-366) : addDays(k,-7*PL_BACK);
   let first=null;
+  const jk=jobOf(k);
   pstoreKeys(k).forEach(w=>{
     if(w<lim || w>=k) return;
+    if(jobOf(w)!==jk) return;          /* v1.38: the old job owes nothing on the new one's slips */
     const wk=pslot(w);
     if(wk.payslip || wk.wo || wk.chk || wk.att2){ if(!first || w<first) first=w; }
   });
@@ -2264,8 +2272,10 @@ function plNetLedger(){
   const res={}, q={}, cr={};
   const R=w=>res[w]=res[w]||{adj:{}, own:{}, paidBy:[], pays:[], tookBack:[], takenBy:[], wo:{}};
   const add=(w,key,u)=>{ const a=R(w).adj; a[key]=(a[key]||0)+u; };
+  let job=jobOf(first);
   for(let w=first, n=0; w<=last && n<200; w=pnext(w), n++){
     R(w);
+    if(jobOf(w)!==job){ job=jobOf(w); for(const x in q) delete q[x]; for(const x in cr) delete cr[x]; }
     if(plLocked(w)) continue;
     const wk=pslot(w), p=wk.payslip||{}, wo=wk.wo||{}, chk=wk.chk||{};
     let cw;
@@ -4030,9 +4040,24 @@ function renderHistory(){
      back (or took back) booked to the week it belonged to */
   const net=plNetLedger();
   const pd=x=>DAYSHORT[dowIndex(payOf(x))]+" "+shortDate(payOf(x));
+  const hsAll=histSummary(), jobs=jobStarts();
+  let lastJob=null;
   keys.forEach(k=>{
     const c=pcalc(k);
     const paid=payOf(k);
+    const jk=jobOf(k);
+    if(jobs.length && jk!==lastJob){
+      lastJob=jk;
+      const js=hsAll.byJob[jk]||{h:0,p:0,checked:0};
+      const head=document.createElement("p");
+      head.className="note"; head.style.margin="14px 0 0";
+      const nm = jk===jobs.length ? "This job" : (jk===0 ? "Earlier job" : "Job from "+shortDate(jobs[jk-1]));
+      const sm = !js.checked ? "no slips checked"
+        : (Math.abs(js.h)<0.005 && Math.abs(js.p)<0.01) ? "slips all square"
+        : "slips "+(js.p<0?"short ":"over ")+n2(Math.abs(js.h))+"h, "+money(Math.abs(js.p))+" before tax";
+      head.innerHTML="<b>"+nm+"</b> \u00b7 "+sm;
+      box.appendChild(head);
+    }
     let tail, cls="";
     if(plHasAny(k)){
       const g=plNetGap(k,c,net), gh=g.h, gp=g.p, r=g.r;
@@ -4061,7 +4086,7 @@ function renderHistory(){
   if(note){
     const hs=histSummary();
     note.textContent = hs.off
-      ? "Tap a payday to check it against the slip. "+hs.off+" of the "+hs.checked+" you have checked did not match. Altogether, after anything paid back later, the slips are "+(hs.netP<0?"short ":"over ")+n2(Math.abs(hs.netH))+"h, "+money(Math.abs(hs.netP))+" before tax. Amounts are take-home estimates."
+      ? "Tap a payday to check it against the slip. "+hs.off+" of the "+hs.checked+" you have checked"+(hs.multiJob?" at this job":"")+" did not match. Altogether"+(hs.multiJob?" at this job":"")+", after anything paid back later, the slips are "+(hs.netP<0?"short ":"over ")+n2(Math.abs(hs.netH))+"h, "+money(Math.abs(hs.netP))+" before tax. Amounts are take-home estimates."
       : hs.checked
         ? "Tap a payday to check it against the slip. Everything you have checked so far matched. Amounts are take-home estimates."
         : "Tap a payday to check it against the slip. Amounts are take-home estimates.";
@@ -4074,16 +4099,19 @@ function histSummary(){
   let hours=0;
   keys.forEach(k=>{ hours+=dec(calc(k).paidMins); });
   /* v1.38: counted per pay period, after later slips are booked back */
-  const net=plNetLedger();
-  let checked=0, off=0, shortH=0, shortP=0;
+  /* the totals are for the job you are on now; each earlier job keeps its
+     own, shown as a heading in the list */
+  const net=plNetLedger(), byJob={}, cur=jobStarts().length;
   [...new Set(keys.map(perOf))].forEach(k=>{
     if(!plHasAny(k) || plLocked(k)) return;
-    checked++;
+    const j=byJob[jobOf(k)]=byJob[jobOf(k)]||{h:0,p:0,checked:0,off:0};
+    j.checked++;
     const g=plNetGap(k,pcalc(k),net);
-    if(Math.abs(g.h)>=0.005||Math.abs(g.p)>=0.01) off++;
-    shortH+=g.h; shortP+=g.p;
+    if(Math.abs(g.h)>=0.005||Math.abs(g.p)>=0.01) j.off++;
+    j.h+=g.h; j.p+=g.p;
   });
-  return {weeks:keys.length, hours, checked, off, netH:shortH, netP:shortP};
+  const j=byJob[cur]||{h:0,p:0,checked:0,off:0};
+  return {weeks:keys.length, hours, checked:j.checked, off:j.off, netH:j.h, netP:j.p, byJob, multiJob:cur>0};
 }
 
 /* ============ export ============ */
@@ -4360,7 +4388,14 @@ function buildRateHist(el){
   el.innerHTML=`<p class="note" style="margin-top:14px"><b>Rates you used to be on.</b> Weeks ending on or before these dates are worked out with them, and always will be.</p>`+
     h.map((e,i)=>`<div class="field"><label>Up to ${shortDate(e.to)}<span class="hint">${eraSummary(e.rates||{})}</span></label>
       <button class="btn" data-eratc="${i}">Tax code</button>
+      <button class="btn${e.job?" primary":""}" data-erajob="${i}">${e.job?"&#10003; New job after this":"Same job after this"}</button>
       <button class="btn" data-era="${i}">Remove</button></div>`).join("");
+  el.querySelectorAll("button[data-erajob]").forEach(b=>b.addEventListener("click",()=>{
+    const i=Number(b.dataset.erajob), d=load(), e=(d.settings.rateHist||[])[i];
+    if(!e) return;
+    if(e.job) delete e.job; else e.job=1;
+    save(); render(); buildRateHist(el);
+  }));
   el.querySelectorAll("button[data-eratc]").forEach(b=>b.addEventListener("click",()=>{
     const i=Number(b.dataset.eratc), d=load(), e=(d.settings.rateHist||[])[i];
     if(!e) return;
@@ -5452,7 +5487,11 @@ function setupOpen(mode){
     h+=`<h3>New job, or new pay</h3>
       <p class="lead">Your old figures stay on every week up to the date below, so anything you have already been paid for stays exactly as it was.</p>
       <div class="field"><label>Last day on the old pay<span class="hint">the new figures start the Monday after</span></label>
-        <input id="suTo" type="date" value="${addDays(mondayOf(today),-1)}"></div>`;
+        <input id="suTo" type="date" value="${addDays(mondayOf(today),-1)}"></div>
+      <div class="pair">
+        <div class="pf"><button class="chip on" data-job="1">New job</button></div>
+        <div class="pf"><button class="chip" data-job="0">Same job, new pay</button></div>
+      </div>`;
   }
   h+=`<h4>How are you paid?</h4>
     <div class="pair">
@@ -5496,6 +5535,9 @@ function setupOpen(mode){
   box.scrollTop=0;
 
   const q=sel=>box.querySelector(sel);
+  box.querySelectorAll("[data-job]").forEach(b=>b.addEventListener("click",()=>{
+    box.querySelectorAll("[data-job]").forEach(x=>x.classList.toggle("on",x===b));
+  }));
   box.querySelectorAll("[data-fr]").forEach(b=>b.addEventListener("click",()=>{
     box.querySelectorAll("[data-fr]").forEach(x=>x.classList.toggle("on",x===b));
     q("#suMon").classList.toggle("hidden",b.dataset.fr!=="monthly"); suExample();
@@ -5583,7 +5625,9 @@ function setupSave(){
   /* the old rates, kept for every week up to `to` */
   const rates={}; RATE_KEYS.forEach(k=>{ rates[k]=rawS(k,null); });
   STR_ERA_KEYS.forEach(k=>{ rates[k]=rawSS(k,null); });
-  s.rateHist=rateHist().concat([{to,rates}]).sort((a,b)=>a.to<b.to?-1:1);
+  const jb=box.querySelector("[data-job].on"), era={to,rates};
+  if(jb && jb.dataset.job==="1") era.job=1;
+  s.rateHist=rateHist().concat([era]).sort((a,b)=>a.to<b.to?-1:1);
   if(fChanged) s.freqHist=freqHist().concat([Object.assign({to},oldF)]).sort((a,b)=>a.to<b.to?-1:1);
   /* switching weekly<->monthly is a new payroll as far as tax goes: the year
      so far is handed over, the way a P45 would. typed-over figures do the same. */

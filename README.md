@@ -876,6 +876,15 @@ The History hero's third figure (was a mislabelled "days off" count) is now
 the overall net gap in hours, and the note gives the overall total in hours
 and pounds before tax.
 
+**Jobs are kept apart.** A rate era can carry `job:1` — "new job after this".
+The New job / new pay screen has **New job** / **Same job, new pay** chips
+(New job is the default), and each old era in Settings → Pay rates has a
+toggle. `jobStarts()`/`jobOf(k)` give the boundaries. A new job resets the
+carry-over ledger (`plCarryStart` ignores earlier jobs) and the netting, the
+History totals and note cover only the current job, and the list gets a
+heading per job with that job's own total. Eras saved before v1.38 have no
+flag, so they count as the same job until the toggle is tapped.
+
 ## v1.37
 
 **A write-off only drops what its own week leaves owed.** `wo[key]` on a week
