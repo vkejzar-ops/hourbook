@@ -28,7 +28,7 @@ This file exists so a future conversation can pick the project up cold.
 **must be bumped together on every change.** The build number is shown in
 Settings → About.
 
-Current version: **v1.38**. The internal counter reached v38.1 and was then
+Current version: **v1.39**. The internal counter reached v38.1 and was then
 renumbered to **v1.0** for the public release — "38 is crazy". Going backwards
 is safe: phones compare the cache *name*, not the number, so `hourbook-v1.0`
 is simply a different cache from `hourbook-v38`. **From v1.0 on, bump by 0.1
@@ -860,6 +860,14 @@ Tax, NI, pension and student loan are deliberately *not* era-aware. They are
 statutory, they already move with the tax year, and the real figures come off
 the slip. Changing jobs mid-year is a P45 matter and the app does not try to
 model it.
+
+## v1.39
+
+**History says what is still missing after part is paid back.** A row that
+was partly made up later reads e.g. "8.35h paid back Fri 11 Dec · still short
+1.97h overtime, £33.49" instead of "short paid back …", which looked settled.
+The ledger keeps `back[key]` per week; `plNetGap` returns `bh`/`bp` (paid back)
+and `lines` (what is still off, per line).
 
 ## v1.38
 

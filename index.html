@@ -1035,7 +1035,7 @@ const DEFAULTS = {
 };
 
 /* ============ storage ============ */
-const BUILD="v1.38";
+const BUILD="v1.39";
 const KEY="hourbook.v1";
 let mem=null, memOnly=false;
 function load(){
@@ -2270,7 +2270,7 @@ function plNetLedger(){
   });
   if(!first) return {};
   const res={}, q={}, cr={};
-  const R=w=>res[w]=res[w]||{adj:{}, own:{}, paidBy:[], pays:[], tookBack:[], takenBy:[], wo:{}};
+  const R=w=>res[w]=res[w]||{adj:{}, own:{}, back:{}, paidBy:[], pays:[], tookBack:[], takenBy:[], wo:{}};
   const add=(w,key,u)=>{ const a=R(w).adj; a[key]=(a[key]||0)+u; };
   let job=jobOf(first);
   for(let w=first, n=0; w<=last && n<200; w=pnext(w), n++){
@@ -2302,6 +2302,7 @@ function plNetLedger(){
             const x=Q[0], t=Math.min(x.amt,extra);
             x.amt-=t; extra-=t;
             add(w,key,-t); add(x.wk,key,t);
+            { const bk=R(x.wk).back; bk[key]=(bk[key]||0)+t; }
             if(R(x.wk).paidBy.indexOf(w)<0) R(x.wk).paidBy.push(w);
             if(R(w).pays.indexOf(x.wk)<0) R(w).pays.push(x.wk);
             if(x.amt<=1e-9) Q.shift();
@@ -2318,7 +2319,14 @@ function plNetLedger(){
    pounds, priced at that period's own rates, same as plTotals. */
 function plNetGap(k,c,net){
   const p=plSaved(k), e=plExpected(k,c), r=(net||{})[k]||{adj:{}}, AT=pAt(k);
-  let h=0, m=0;
+  let h=0, m=0, bh=0, bp=0;
+  const lines=[];
+  const val=(unit,rateKey,u)=> unit==="h" ? u*S(rateKey,AT) : unit==="n" ? u*nightRate(AT) : u;
+  plLines(k).forEach(([key,,unit,rateKey])=>{
+    const b=(r.back||{})[key]||0; if(!(b>0)) return;
+    if(unit==="h") bh+=b;
+    bp+=val(unit,rateKey,b);
+  });
   plLines(k).forEach(([key,,unit,rateKey])=>{
     const raw=num(p[key]);
     let u = raw===null ? 0 : (unit==="yn" ? null : raw-e[key].units);
@@ -2328,8 +2336,9 @@ function plNetGap(k,c,net){
     if(unit==="h"){ h+=u; m+=u*S(rateKey,AT); }
     else if(unit==="n") m+=u*nightRate(AT);
     else m+=u;
+    if(Math.abs(u)>=0.005) lines.push({key,u,unit});
   });
-  return {h, p:m, r};
+  return {h, p:m, r, bh, bp, lines};
 }
 
 /* ============ state ============ */
@@ -4062,15 +4071,20 @@ function renderHistory(){
     if(plHasAny(k)){
       const g=plNetGap(k,c,net), gh=g.h, gp=g.p, r=g.r;
       const notes=[];
-      if(r.paidBy&&r.paidBy.length) notes.push("short paid back "+pd(r.paidBy[r.paidBy.length-1]));
+      const back=r.paidBy&&r.paidBy.length;
+      if(back) notes.push((g.bh>=0.005?n2(g.bh)+"h":money(g.bp))+" paid back "+pd(r.paidBy[r.paidBy.length-1]));
       if(r.takenBy&&r.takenBy.length) notes.push("overpayment taken back "+pd(r.takenBy[0]));
       if(r.pays&&r.pays.length) notes.push("includes back pay for "+r.pays.map(pd).join(", "));
       if(r.tookBack&&r.tookBack.length) notes.push("took back last overpayment");
       if(r.wo&&Object.keys(r.wo).length) notes.push("written off");
       const nt = notes.length ? notes.join(" · ")+" · " : "";
+      /* once part of it has been paid back, say what is STILL missing and on which line */
+      const word = back ? "still " : "slip ";
+      const LN={basic:"basic",hol:"holiday",ot:"overtime",sat:"Saturday",sun:"Sunday",bhw:"bank holiday",nights:"nights",att:"attendance",ssp:"sick pay",exp:"expenses"};
+      const which = back && g.lines.length ? " "+g.lines.map(x=>LN[x.key]||x.key).join(" + ") : "";
       if(Math.abs(gh)<0.005 && Math.abs(gp)<0.01){ tail=notes.length?notes.join(" · ")+" · evens out":"slip matched"; cls="ok"; }
-      else if(Math.abs(gh)<0.005){ tail=nt+"slip "+(gp<0?"short ":"over ")+money(Math.abs(gp)); cls="bad"; }
-      else { tail=nt+"slip "+(gh<0?"short ":"over ")+n2(Math.abs(gh))+"h, "+money(Math.abs(gp))+((gh<0)!==(gp<0)&&Math.abs(gp)>=0.01?(gp<0?" down":" up"):""); cls="bad"; }
+      else if(Math.abs(gh)<0.005){ tail=nt+word+(gp<0?"short ":"over ")+money(Math.abs(gp))+which; cls="bad"; }
+      else { tail=nt+word+(gh<0?"short ":"over ")+n2(Math.abs(gh))+"h"+which+", "+money(Math.abs(gp))+((gh<0)!==(gp<0)&&Math.abs(gp)>=0.01?(gp<0?" down":" up"):""); cls="bad"; }
     } else {
       tail = paid<=iso(new Date()) ? "no slip checked" : "not paid yet";
     }
